@@ -1,24 +1,50 @@
 import {Device} from 'common/deviceList';
 import {v4 as uuidv4} from 'uuid';
-import {useEffect, useState} from 'react';
+import {useEffect, useState, useCallback} from 'react';
+import {Icon} from '@iconify/react';
 import Button from '../Button';
 import Input from '../Input';
 import Modal from '../Modal';
 import Select from '../Select';
 
+interface ValidationErrors {
+  name?: string;
+  width?: string;
+  height?: string;
+  dpr?: string;
+}
+
+const MIN_WIDTH = 100;
+const MAX_WIDTH = 10000;
+const MIN_HEIGHT = 100;
+const MAX_HEIGHT = 10000;
+const MIN_DPR = 0.5;
+const MAX_DPR = 10;
+const MIN_NAME_LENGTH = 1;
+const MAX_NAME_LENGTH = 100;
+
 interface Props {
   device?: Device;
   onSaveDevice: (device: Device, isNew: boolean) => Promise<void>;
   onRemoveDevice: (device: Device) => void;
+  onCopyDevice?: (device: Device) => void;
   existingDevices: Device[];
   isCustom: boolean;
   isOpen: boolean;
   onClose: () => void;
 }
 
+const ErrorMessage = ({message}: {message: string}) => (
+  <div className="flex items-center gap-1 text-red-500 text-sm">
+    <Icon icon="ic:outline-error" fontSize={14} />
+    <span>{message}</span>
+  </div>
+);
+
 const DeviceDetailsModal = ({
   onSaveDevice,
   onRemoveDevice,
+  onCopyDevice,
   existingDevices,
   device,
   isOpen,
@@ -32,6 +58,7 @@ const DeviceDetailsModal = ({
   const [dpr, setDpr] = useState<number>(device?.dpr ?? 1);
   const [isTouchCapable, setIsTouchCapable] = useState<boolean>(device?.isTouchCapable ?? true);
   const [isMobileCapable, setIsMobileCapable] = useState<boolean>(device?.isMobileCapable ?? true);
+  const [errors, setErrors] = useState<ValidationErrors>({});
 
   useEffect(() => {
     if (device) {
@@ -53,6 +80,7 @@ const DeviceDetailsModal = ({
       setIsTouchCapable(true);
       setIsMobileCapable(true);
     }
+    setErrors({});
   }, [device]);
 
   useEffect(() => {
@@ -74,14 +102,162 @@ const DeviceDetailsModal = ({
   const isNew = !device;
   const isCustom = device != null ? device.isCustom ?? false : true;
 
-  const handleAddDevice = async (): Promise<void> => {
-    const existingDevice = existingDevices.find((d) => d.name === name);
-    const doesDeviceExist = existingDevice != null && (isNew || existingDevice.id !== device.id);
+  const validateName = useCallback((nameValue: string): string | undefined => {
+    const trimmedName = nameValue.trim();
+
+    if (trimmedName.length < MIN_NAME_LENGTH) {
+      return `Device name must be at least ${MIN_NAME_LENGTH} character(s)`;
+    }
+
+    if (trimmedName.length > MAX_NAME_LENGTH) {
+      return `Device name must be at most ${MAX_NAME_LENGTH} characters`;
+    }
+
+    const existingDevice = existingDevices.find(
+      (d) => d.name.trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    const doesDeviceExist =
+      existingDevice != null && (isNew || existingDevice.id !== device?.id);
 
     if (doesDeviceExist) {
-      // eslint-disable-next-line no-alert
-      return alert('Device With the name already exists, try with a different name');
+      return 'Device with this name already exists. Please use a different name';
     }
+
+    return undefined;
+  }, [existingDevices, isNew, device?.id]);
+
+  const validateWidth = useCallback((widthValue: number): string | undefined => {
+    if (isNaN(widthValue) || widthValue == null) {
+      return 'Width must be a valid number';
+    }
+
+    if (widthValue < MIN_WIDTH) {
+      return `Width must be at least ${MIN_WIDTH}px`;
+    }
+
+    if (widthValue > MAX_WIDTH) {
+      return `Width must be at most ${MAX_WIDTH}px`;
+    }
+
+    if (!Number.isInteger(widthValue)) {
+      return 'Width must be an integer';
+    }
+
+    return undefined;
+  }, []);
+
+  const validateHeight = useCallback((heightValue: number): string | undefined => {
+    if (isNaN(heightValue) || heightValue == null) {
+      return 'Height must be a valid number';
+    }
+
+    if (heightValue < MIN_HEIGHT) {
+      return `Height must be at least ${MIN_HEIGHT}px`;
+    }
+
+    if (heightValue > MAX_HEIGHT) {
+      return `Height must be at most ${MAX_HEIGHT}px`;
+    }
+
+    if (!Number.isInteger(heightValue)) {
+      return 'Height must be an integer';
+    }
+
+    return undefined;
+  }, []);
+
+  const validateDpr = useCallback((dprValue: number): string | undefined => {
+    if (isNaN(dprValue) || dprValue == null) {
+      return 'DPR must be a valid number';
+    }
+
+    if (dprValue < MIN_DPR) {
+      return `DPR must be at least ${MIN_DPR}`;
+    }
+
+    if (dprValue > MAX_DPR) {
+      return `DPR must be at most ${MAX_DPR}`;
+    }
+
+    return undefined;
+  }, []);
+
+  const validateAll = useCallback((): boolean => {
+    const newErrors: ValidationErrors = {};
+
+    const nameError = validateName(name);
+    if (nameError) {
+      newErrors.name = nameError;
+    }
+
+    const widthError = validateWidth(width);
+    if (widthError) {
+      newErrors.width = widthError;
+    }
+
+    const heightError = validateHeight(height);
+    if (heightError) {
+      newErrors.height = heightError;
+    }
+
+    const dprError = validateDpr(dpr);
+    if (dprError) {
+      newErrors.dpr = dprError;
+    }
+
+    setErrors(newErrors);
+    return Object.keys(newErrors).length === 0;
+  }, [name, width, height, dpr, validateName, validateWidth, validateHeight, validateDpr]);
+
+  const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const newName = e.target.value;
+    setName(newName);
+    if (errors.name) {
+      const nameError = validateName(newName);
+      if (!nameError) {
+        setErrors((prev) => ({...prev, name: undefined}));
+      }
+    }
+  };
+
+  const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const newWidth = parseInt(e.target.value, 10);
+    setWidth(newWidth);
+    if (errors.width) {
+      const widthError = validateWidth(newWidth);
+      if (!widthError) {
+        setErrors((prev) => ({...prev, width: undefined}));
+      }
+    }
+  };
+
+  const handleHeightChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const newHeight = parseInt(e.target.value, 10);
+    setHeight(newHeight);
+    if (errors.height) {
+      const heightError = validateHeight(newHeight);
+      if (!heightError) {
+        setErrors((prev) => ({...prev, height: undefined}));
+      }
+    }
+  };
+
+  const handleDprChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const newDpr = parseFloat(e.target.value);
+    setDpr(newDpr);
+    if (errors.dpr) {
+      const dprError = validateDpr(newDpr);
+      if (!dprError) {
+        setErrors((prev) => ({...prev, dpr: undefined}));
+      }
+    }
+  };
+
+  const handleAddDevice = async (): Promise<void> => {
+    if (!validateAll()) {
+      return;
+    }
+
     const capabilities = [];
     if (isTouchCapable) {
       capabilities.push('touch');
@@ -92,7 +268,7 @@ const DeviceDetailsModal = ({
     await onSaveDevice(
       {
         id: device?.id ?? uuidv4(),
-        name,
+        name: name.trim(),
         width,
         height,
         userAgent,
@@ -109,6 +285,12 @@ const DeviceDetailsModal = ({
     return onClose();
   };
 
+  const handleCopyDevice = () => {
+    if (device && onCopyDevice) {
+      onCopyDevice(device);
+    }
+  };
+
   return (
     <>
       <Modal
@@ -118,41 +300,56 @@ const DeviceDetailsModal = ({
       >
         <div className="flex flex-col gap-4">
           <div className="flex w-[420px] flex-col gap-2">
-            <Input
-              label="Device Name"
-              type="text"
-              placeholder="My Mobile Device"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              disabled={!isCustom}
-            />
-            <Input
-              label="Device Width"
-              type="number"
-              placeholder="1200"
-              min="100"
-              value={width}
-              onChange={(e) => setWidth(parseInt(e.target.value, 10))}
-              disabled={!isCustom}
-            />
-            <Input
-              label="Device Height"
-              type="number"
-              placeholder="800"
-              min="100"
-              value={height}
-              onChange={(e) => setHeight(parseInt(e.target.value, 10))}
-              disabled={!isCustom}
-            />
-            <Input
-              label="Device DPR"
-              type="number"
-              min="1"
-              step="0.1"
-              value={dpr}
-              onChange={(e) => setDpr(parseFloat(e.target.value))}
-              disabled={!isCustom}
-            />
+            <div className="flex flex-col gap-1">
+              <Input
+                label="Device Name"
+                type="text"
+                placeholder="My Mobile Device"
+                value={name}
+                onChange={handleNameChange}
+                disabled={!isCustom}
+              />
+              {errors.name && <ErrorMessage message={errors.name} />}
+            </div>
+            <div className="flex flex-col gap-1">
+              <Input
+                label="Device Width"
+                type="number"
+                placeholder="1200"
+                min={MIN_WIDTH}
+                max={MAX_WIDTH}
+                value={width}
+                onChange={handleWidthChange}
+                disabled={!isCustom}
+              />
+              {errors.width && <ErrorMessage message={errors.width} />}
+            </div>
+            <div className="flex flex-col gap-1">
+              <Input
+                label="Device Height"
+                type="number"
+                placeholder="800"
+                min={MIN_HEIGHT}
+                max={MAX_HEIGHT}
+                value={height}
+                onChange={handleHeightChange}
+                disabled={!isCustom}
+              />
+              {errors.height && <ErrorMessage message={errors.height} />}
+            </div>
+            <div className="flex flex-col gap-1">
+              <Input
+                label="Device DPR"
+                type="number"
+                min={MIN_DPR}
+                max={MAX_DPR}
+                step="0.1"
+                value={dpr}
+                onChange={handleDprChange}
+                disabled={!isCustom}
+              />
+              {errors.dpr && <ErrorMessage message={errors.dpr} />}
+            </div>
             <Select
               label="Device type"
               onChange={(e) => setType(e.target.value)}
@@ -187,20 +384,31 @@ const DeviceDetailsModal = ({
             />
           </div>
           {isCustom ? (
-            <div className="flex flex-row justify-between">
-              {device != null ? (
-                <Button
-                  className="bg-red-500 px-2 text-white hover:bg-red-700 dark:hover:bg-red-600"
-                  onClick={async () => {
-                    await onRemoveDevice(device);
-                    onClose();
-                  }}
-                >
-                  Delete
-                </Button>
-              ) : (
-                <div />
-              )}
+            <div className="flex flex-row justify-between items-center">
+              <div className="flex flex-row gap-2">
+                {device != null ? (
+                  <>
+                    {onCopyDevice && (
+                      <Button
+                        className="bg-blue-500 px-2 text-white hover:bg-blue-700 dark:hover:bg-blue-600"
+                        onClick={handleCopyDevice}
+                      >
+                        <Icon icon="ic:outline-content-copy" className="mr-1" />
+                        Copy
+                      </Button>
+                    )}
+                    <Button
+                      className="bg-red-500 px-2 text-white hover:bg-red-700 dark:hover:bg-red-600"
+                      onClick={async () => {
+                        await onRemoveDevice(device);
+                        onClose();
+                      }}
+                    >
+                      Delete
+                    </Button>
+                  </>
+                ) : null}
+              </div>
 
               <div className="flex flex-row justify-end gap-2">
                 <Button className="px-2" onClick={onClose}>
@@ -212,10 +420,21 @@ const DeviceDetailsModal = ({
               </div>
             </div>
           ) : (
-            <div className="flex flex-row justify-end gap-2">
-              <Button className="px-2" onClick={onClose}>
-                Close
-              </Button>
+            <div className="flex flex-row justify-between items-center">
+              {onCopyDevice && (
+                <Button
+                  className="bg-blue-500 px-2 text-white hover:bg-blue-700 dark:hover:bg-blue-600"
+                  onClick={handleCopyDevice}
+                >
+                  <Icon icon="ic:outline-content-copy" className="mr-1" />
+                  Copy as Custom
+                </Button>
+              )}
+              <div className="flex flex-row justify-end gap-2">
+                <Button className="px-2" onClick={onClose}>
+                  Close
+                </Button>
+              </div>
             </div>
           )}
         </div>
