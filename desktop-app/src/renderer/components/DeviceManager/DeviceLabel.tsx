@@ -28,8 +28,12 @@ const DeviceLabel = ({
 }: Props) => {
   const dispatch = useDispatch();
   const activeSuite = useSelector(selectActiveSuite);
-  const devices = activeSuite.devices.map((id) => getDevicesMap()[id]);
-  const originalIndex = devices.indexOf(device);
+  const devicesMap = getDevicesMap();
+  const devices = activeSuite.devices
+    .map((id) => devicesMap[id])
+    .filter((d): d is Device => d != null);
+
+  const originalIndex = devices.findIndex((d) => d.id === device.id);
 
   const [{isDragging}, drag] = useDrag(
     () => ({
@@ -40,28 +44,31 @@ const DeviceLabel = ({
       }),
       end: (draggedDevice, monitor) => {
         const didDrop = monitor.didDrop();
-        if (!didDrop) {
+        if (!didDrop && originalIndex !== -1) {
           moveDevice(draggedDevice, originalIndex);
         }
       },
     }),
-    [device.name, originalIndex, moveDevice]
+    [device.id, originalIndex, moveDevice]
   );
 
   const [, drop] = useDrop(
     () => ({
       accept: DND_TYPE,
       hover(draggedDevice: Device) {
-        if (draggedDevice.name !== device.name) {
-          moveDevice(draggedDevice, devices.indexOf(device));
+        if (draggedDevice.id !== device.id) {
+          const targetIndex = devices.findIndex((d) => d.id === device.id);
+          if (targetIndex !== -1) {
+            moveDevice(draggedDevice, targetIndex);
+          }
         }
       },
     }),
-    [moveDevice]
+    [devices, moveDevice]
   );
 
   const opacity = isDragging ? 0 : 1;
-  const isChecked = devices.find((d) => d.name === device.name) != null;
+  const isChecked = activeSuite.devices.includes(device.id);
 
   return (
     <div
