@@ -1,4 +1,4 @@
-import {useEffect, useState, useMemo} from 'react';
+import {useEffect, useState, useMemo, useCallback} from 'react';
 import {Icon} from '@iconify/react';
 import {useDispatch, useSelector} from 'react-redux';
 import {DndProvider} from 'react-dnd';
@@ -6,7 +6,6 @@ import {HTML5Backend} from 'react-dnd-html5-backend';
 import {v4 as uuidv4} from 'uuid';
 import {
   selectActiveSuite,
-  setDevices,
   setSuiteDevices,
 } from 'renderer/store/features/device-manager';
 import {APP_VIEWS, setAppView} from 'renderer/store/features/ui';
@@ -115,18 +114,51 @@ const generateUniqueName = (baseName: string, existingNames: string[]): string =
   return candidateName;
 };
 
+const STORAGE_KEY = 'deviceManager.customDevices';
+
+const getStoredCustomDevices = (): Device[] => {
+  try {
+    const stored = window.electron.store.get(STORAGE_KEY);
+    if (Array.isArray(stored)) {
+      return stored.filter((d): d is Device => d != null && typeof d === 'object' && 'id' in d);
+    }
+  } catch (e) {
+    console.error('Error reading custom devices from storage:', e);
+  }
+  return [];
+};
+
+const setStoredCustomDevices = (devices: Device[]): void => {
+  try {
+    window.electron.store.set(STORAGE_KEY, devices);
+  } catch (e) {
+    console.error('Error saving custom devices to storage:', e);
+  }
+};
+
 const DeviceManager = () => {
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState<boolean>(false);
   const [selectedDevice, setSelectedDevice] = useState<Device | undefined>(undefined);
   const dispatch = useDispatch();
   const activeSuite = useSelector(selectActiveSuite);
-  const devices = activeSuite.devices?.map((id) => getDevicesMap()[id]);
-  const [searchText, setSearchText] = useState<string>('');
-  const [customDevices, setCustomDevices] = useState<Device[]>(
-    window.electron.store.get('deviceManager.customDevices')
-  );
 
-  const allDevices = useMemo(() => [...defaultDevices, ...customDevices], [customDevices]);
+  const [searchText, setSearchText] = useState<string>('');
+  const [customDevices, setCustomDevices] = useState<Device[]>(getStoredCustomDevices);
+
+  const suiteDeviceIds = useMemo(() => {
+    return activeSuite.devices?.filter((id) => id != null) ?? [];
+  }, [activeSuite.devices]);
+
+  const allDevices = useMemo(() => {
+    const devicesMap = getDevicesMap();
+    return [...defaultDevices, ...customDevices].filter(
+      (d): d is Device => d != null && d.id != null
+    );
+  }, [customDevices]);
+
+  const allDeviceNames = useMemo(() => {
+    return allDevices.map((d) => d.name);
+  }, [allDevices]);
 
   const filteredDefaultDevices = useMemo(
     () => filterDevices(defaultDevices, searchText),
@@ -143,98 +175,166 @@ const DeviceManager = () => {
     [filteredDefaultDevices]
   );
 
-  const saveCustomDevices = (newCustomDevices: Device[]) => {
-    setCustomDevices(newCustomDevices);
-    window.electron.store.set('deviceManager.customDevices', newCustomDevices);
-  };
-
-  const onSaveDevice = async (device: Device, isNew: boolean) => {
-    const newCustomDevices = isNew
-      ? [...customDevices, device]
-      : customDevices.map((d) => (d.id === device.id ? device : d));
-    saveCustomDevices(newCustomDevices);
-    if (isNew) {
-      dispatch(
-        setSuiteDevices({
-          suite: activeSuite.id,
-          devices: [...activeSuite.devices, device.id],
-        })
+  const saveCustomDevices = useCallback(
+    (newCustomDevices: Device[]) => {
+      const validDevices = newCustomDevices.filter(
+        (d): d is Device => d != null && d.id != null
       );
-    }
-  };
+      setCustomDevices(validDevices);
+      setStoredCustomDevices(validDevices);
+    },
+    []
+  );
 
-  const onRemoveDevice = (device: Device) => {
-    const newCustomDevices = customDevices.filter((d) => d.id !== device.id);
-    saveCustomDevices(newCustomDevices);
-    dispatch(
-      setSuiteDevices({
-        suite: activeSuite.id,
-        devices: activeSuite.devices.filter((d) => d !== device.id),
-      })
-    );
-  };
+  const onSaveDevice = useCallback(
+    async (device: Device, isNew: boolean) => {
+      if (!device || !device.id) {
+        return;
+      }
 
-  const onCopyDevice = (device: Device) => {
-    const existingNames = allDevices.map((d) => d.name);
-    const newName = generateUniqueName(device.name, existingNames);
+      const validDevice: Device = {
+        ...device,
+        id: device.id,
+        name: device.name?.trim() || 'Unnamed Device',
+        isCustom: true,
+      };
 
-    const copiedDevice: Device = {
-      id: uuidv4(),
-      name: newName,
-      width: device.width,
-      height: device.height,
-      userAgent: device.userAgent,
-      type: device.type,
-      dpr: device.dpr,
-      isTouchCapable: device.isTouchCapable,
-      isMobileCapable: device.isMobileCapable,
-      capabilities: [...(device.capabilities || [])],
-      isCustom: true,
-    };
+      let newCustomDevices: Device[];
+      if (isNew) {
+        newCustomDevices = [...customDevices, validDevice];
+      } else {
+        newCustomDevices = customDevices.map((d) =>
+          d.id === validDevice.id ? validDevice : d
+        );
+      }
 
-    const newCustomDevices = [...customDevices, copiedDevice];
-    saveCustomDevices(newCustomDevices);
+      saveCustomDevices(newCustomDevices);
 
-    dispatch(
-      setSuiteDevices({
-        suite: activeSuite.id,
-        devices: [...activeSuite.devices, copiedDevice.id],
-      })
-    );
+      if (isNew && !suiteDeviceIds.includes(validDevice.id)) {
+        dispatch(
+          setSuiteDevices({
+            suite: activeSuite.id,
+            devices: [...suiteDeviceIds, validDevice.id],
+          })
+        );
+      }
+    },
+    [customDevices, suiteDeviceIds, activeSuite.id, dispatch, saveCustomDevices]
+  );
 
-    setSelectedDevice(undefined);
-    setIsDetailsModalOpen(false);
-  };
+  const onRemoveDevice = useCallback(
+    (device: Device) => {
+      if (!device || !device.id) {
+        return;
+      }
 
-  const onShowDeviceDetails = (device: Device) => {
+      const newCustomDevices = customDevices.filter((d) => d.id !== device.id);
+      saveCustomDevices(newCustomDevices);
+
+      if (suiteDeviceIds.includes(device.id)) {
+        const newSuiteDevices = suiteDeviceIds.filter((id) => id !== device.id);
+
+        if (newSuiteDevices.length === 0) {
+          return;
+        }
+
+        dispatch(
+          setSuiteDevices({
+            suite: activeSuite.id,
+            devices: newSuiteDevices,
+          })
+        );
+      }
+    },
+    [customDevices, suiteDeviceIds, activeSuite.id, dispatch, saveCustomDevices]
+  );
+
+  const onCopyDevice = useCallback(
+    (device: Device) => {
+      if (!device) {
+        return;
+      }
+
+      const newName = generateUniqueName(device.name, allDeviceNames);
+
+      const copiedDevice: Device = {
+        id: uuidv4(),
+        name: newName,
+        width: device.width,
+        height: device.height,
+        userAgent: device.userAgent,
+        type: device.type,
+        dpr: device.dpr,
+        isTouchCapable: device.isTouchCapable,
+        isMobileCapable: device.isMobileCapable,
+        capabilities: [...(device.capabilities || [])],
+        isCustom: true,
+      };
+
+      const newCustomDevices = [...customDevices, copiedDevice];
+      saveCustomDevices(newCustomDevices);
+
+      if (!suiteDeviceIds.includes(copiedDevice.id)) {
+        dispatch(
+          setSuiteDevices({
+            suite: activeSuite.id,
+            devices: [...suiteDeviceIds, copiedDevice.id],
+          })
+        );
+      }
+
+      setSelectedDevice(undefined);
+      setIsDetailsModalOpen(false);
+    },
+    [
+      customDevices,
+      allDeviceNames,
+      suiteDeviceIds,
+      activeSuite.id,
+      dispatch,
+      saveCustomDevices,
+    ]
+  );
+
+  const onShowDeviceDetails = useCallback((device: Device) => {
     setSelectedDevice(device);
     setIsDetailsModalOpen(true);
-  };
+  }, []);
+
+  const isDeviceInSuite = useCallback(
+    (deviceId: string): boolean => {
+      return suiteDeviceIds.includes(deviceId);
+    },
+    [suiteDeviceIds]
+  );
+
+  const isLastDeviceInSuite = useCallback(
+    (deviceId: string): boolean => {
+      return suiteDeviceIds.length === 1 && suiteDeviceIds[0] === deviceId;
+    },
+    [suiteDeviceIds]
+  );
 
   const DeviceGroup = ({
     title,
-    devices,
-    isCustom = false,
+    groupDevices,
   }: {
     title: string;
-    devices: Device[];
-    isCustom?: boolean;
+    groupDevices: Device[];
   }) => {
-    if (devices.length === 0) {
+    if (groupDevices.length === 0) {
       return null;
     }
 
     return (
       <AccordionItem title={title}>
         <div className="ml-4 flex flex-row flex-wrap gap-4">
-          {devices.map((device) => (
+          {groupDevices.map((device) => (
             <DeviceLabel
               device={device}
               key={device.id}
               onShowDeviceDetails={onShowDeviceDetails}
-              disableSelectionControls={
-                devices.find((d) => d.id === device.id) != null && devices.length === 1
-              }
+              disableSelectionControls={isLastDeviceInSuite(device.id)}
             />
           ))}
         </div>
@@ -245,6 +345,16 @@ const DeviceManager = () => {
   const hasFilteredDefaultDevices = Object.values(groupedDefaultDevices).some(
     (arr) => arr.length > 0
   );
+
+  useEffect(() => {
+    const stored = getStoredCustomDevices();
+    const currentIds = new Set(customDevices.map((d) => d.id));
+    const storedIds = new Set(stored.map((d) => d.id));
+
+    if (currentIds.size !== storedIds.size || stored.some((d) => !currentIds.has(d.id))) {
+      setCustomDevices(stored);
+    }
+  }, [customDevices]);
 
   return (
     <div className="mx-auto flex w-4/5 flex-col gap-4 rounded-lg p-8">
@@ -283,36 +393,34 @@ const DeviceManager = () => {
         <Accordion>
           <>
             {hasFilteredDefaultDevices ? (
-              <>
-                <AccordionItem title="DEFAULT DEVICES BY BRAND">
-                  <Accordion>
-                    <DeviceGroup
-                      title={`APPLE DEVICES (${groupedDefaultDevices[DeviceSource.APPLE].length})`}
-                      devices={groupedDefaultDevices[DeviceSource.APPLE]}
-                    />
-                    <DeviceGroup
-                      title={`GOOGLE DEVICES (${groupedDefaultDevices[DeviceSource.GOOGLE].length})`}
-                      devices={groupedDefaultDevices[DeviceSource.GOOGLE]}
-                    />
-                    <DeviceGroup
-                      title={`SAMSUNG DEVICES (${groupedDefaultDevices[DeviceSource.SAMSUNG].length})`}
-                      devices={groupedDefaultDevices[DeviceSource.SAMSUNG]}
-                    />
-                    <DeviceGroup
-                      title={`MICROSOFT DEVICES (${groupedDefaultDevices[DeviceSource.MICROSOFT].length})`}
-                      devices={groupedDefaultDevices[DeviceSource.MICROSOFT]}
-                    />
-                    <DeviceGroup
-                      title={`OTHER MOBILE DEVICES (${groupedDefaultDevices[DeviceSource.OTHER_MOBILE].length})`}
-                      devices={groupedDefaultDevices[DeviceSource.OTHER_MOBILE]}
-                    />
-                    <DeviceGroup
-                      title={`OTHER DESKTOP DEVICES (${groupedDefaultDevices[DeviceSource.OTHER_DESKTOP].length})`}
-                      devices={groupedDefaultDevices[DeviceSource.OTHER_DESKTOP]}
-                    />
-                  </Accordion>
-                </AccordionItem>
-              </>
+              <AccordionItem title="DEFAULT DEVICES BY BRAND">
+                <Accordion>
+                  <DeviceGroup
+                    title={`APPLE DEVICES (${groupedDefaultDevices[DeviceSource.APPLE].length})`}
+                    groupDevices={groupedDefaultDevices[DeviceSource.APPLE]}
+                  />
+                  <DeviceGroup
+                    title={`GOOGLE DEVICES (${groupedDefaultDevices[DeviceSource.GOOGLE].length})`}
+                    groupDevices={groupedDefaultDevices[DeviceSource.GOOGLE]}
+                  />
+                  <DeviceGroup
+                    title={`SAMSUNG DEVICES (${groupedDefaultDevices[DeviceSource.SAMSUNG].length})`}
+                    groupDevices={groupedDefaultDevices[DeviceSource.SAMSUNG]}
+                  />
+                  <DeviceGroup
+                    title={`MICROSOFT DEVICES (${groupedDefaultDevices[DeviceSource.MICROSOFT].length})`}
+                    groupDevices={groupedDefaultDevices[DeviceSource.MICROSOFT]}
+                  />
+                  <DeviceGroup
+                    title={`OTHER MOBILE DEVICES (${groupedDefaultDevices[DeviceSource.OTHER_MOBILE].length})`}
+                    groupDevices={groupedDefaultDevices[DeviceSource.OTHER_MOBILE]}
+                  />
+                  <DeviceGroup
+                    title={`OTHER DESKTOP DEVICES (${groupedDefaultDevices[DeviceSource.OTHER_DESKTOP].length})`}
+                    groupDevices={groupedDefaultDevices[DeviceSource.OTHER_DESKTOP]}
+                  />
+                </Accordion>
+              </AccordionItem>
             ) : searchText.length > 0 ? (
               <AccordionItem title="DEFAULT DEVICES BY BRAND">
                 <div className="m-10 flex w-full items-center justify-center">
@@ -331,6 +439,7 @@ const DeviceManager = () => {
                     device={device}
                     key={device.id}
                     onShowDeviceDetails={onShowDeviceDetails}
+                    disableSelectionControls={isLastDeviceInSuite(device.id)}
                   />
                 ))}
                 {customDevices.length === 0 ? (
